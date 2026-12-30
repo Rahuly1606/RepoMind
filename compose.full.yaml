@@ -1,0 +1,36 @@
+x-search: &search
+  QDRANT_URL: http://qdrant:6333
+  NEO4J_HTTP: http://graph:7474
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run python scripts/setup.py}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-minilm}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+services:
+  ai:
+    environment: *search
+    extra_hosts: ["host.docker.internal:host-gateway"]
+  worker:
+    environment: *search
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      graph: {condition: service_healthy}
+      qdrant: {condition: service_started}
+  graph:
+    image: neo4j:5.26.5-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+      NEO4J_server_memory_heap_initial__size: 128m
+      NEO4J_server_memory_heap_max__size: 256m
+      NEO4J_server_memory_pagecache_size: 64m
+    volumes: [graphdata:/data]
+    healthcheck:
+      test: ["CMD-SHELL","wget -q -O /dev/null http://localhost:7474/ || bash -c 'echo > /dev/tcp/127.0.0.1/7474'"]
+      interval: 10s
+      retries: 30
+  qdrant:
+    image: qdrant/qdrant:v1.14.1
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes: [vectors:/qdrant/storage]
+volumes:
+  graphdata:
+  vectors:

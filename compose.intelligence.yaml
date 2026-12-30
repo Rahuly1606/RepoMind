@@ -1,0 +1,18 @@
+services:
+  ai:
+    environment:
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
+      RERANKER_DIR: /models/ms-marco
+    volumes:
+      - ./.data/reranker:/models/ms-marco:ro
+  backend:
+    environment:
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
+  worker:
+    environment:
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
+  zipkin:
+    image: openzipkin/zipkin:3.5.1
+    environment:
+      JAVA_OPTS: "-Xms64m -Xmx192m -XX:ActiveProcessorCount=2"
+    ports: ["127.0.0.1:9411:9411"]

@@ -1,0 +1,4 @@
+FROM eclipse-temurin:21-jre-alpine
+COPY target/repomind-compose.jar /app.jar
+USER 10001
+CMD ["java","-Xmx256m","-jar","/app.jar"]

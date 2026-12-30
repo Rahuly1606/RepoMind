@@ -1,0 +1,29 @@
+# Use behind a trusted HTTPS reverse proxy only.
+x-private: &private
+  APP_ENV: production
+  GITHUB_TOKEN: ""
+  GITHUB_TOKEN_DIR: /run/repomind-credentials
+services:
+  ai:
+    environment: *private
+    volumes:
+      - type: bind
+        source: ${GITHUB_TOKEN_DIR:?set absolute token directory}
+        target: /run/repomind-credentials
+        read_only: true
+        bind: {create_host_path: false}
+  worker:
+    environment: *private
+    volumes:
+      - type: bind
+        source: ${GITHUB_TOKEN_DIR:?set absolute token directory}
+        target: /run/repomind-credentials
+        read_only: true
+        bind: {create_host_path: false}
+  backend:
+    environment:
+      APP_ENV: production
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?register a GitHub OAuth application}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?supply OAuth application secret}
+      FRONTEND_URL: ${FRONTEND_URL:?set HTTPS origin without trailing slash}
+

@@ -1,0 +1,50 @@
+# RepoMind delivery status
+
+Distributed deployment and integration checks completed for the paths below. The full specification remains incomplete. This is a single-user development deployment on http://127.0.0.1:3001.
+
+| Feature | Classification | Evidence or gap |
+|---|---|---|
+| Java and frontend builds, Python startup | IMPLEMENTED AND VERIFIED | Native Windows builds, operating stack and screenshots |
+| Local session, logout, rate control | IMPLEMENTED AND VERIFIED | Browser login and three JUnit tests of session behavior |
+| Repository ownership checks | PARTIALLY IMPLEMENTED | Python tests reject a second owner. No multi-account browser test |
+| ZIP import and background jobs | IMPLEMENTED AND VERIFIED | Native and Compose. Verified queued cancellation, stale delivery and duplicate refresh handling |
+| Six initial languages, AST boundaries and retrieval | IMPLEMENTED AND VERIFIED | Small parser fixtures, source map and eight retrieval queries |
+| Extended languages and framework-specific extraction | PARTIALLY IMPLEMENTED | Additional grammar mappings, limited framework awareness |
+| Embeddings and hybrid query ranking | IMPLEMENTED AND VERIFIED | Ollama all-minilm evaluation. Native default is lexical plus graph |
+| Source viewer, line highlighting and call navigation | IMPLEMENTED AND VERIFIED | Headless Edge, desktop and narrow layouts |
+| Change impact | PARTIALLY IMPLEMENTED | Two levels of inferred callers. No runtime or database analysis |
+| Source map Markdown export | IMPLEMENTED AND VERIFIED | Browser download event |
+| AI chat and citations | PARTIALLY IMPLEMENTED | Real Ollama requests, evidence hashes, claim filters and an AST calculation path. No comprehensive entailment verification |
+| Interview practice | PARTIALLY IMPLEMENTED | Verified one-question progression, exact file and caller checks, follow-ups, source links and scored Markdown export in Edge. No free-form grading or persistent practice sessions |
+| Conversation lifecycle | IMPLEMENTED AND VERIFIED | Ask, history, rename, list and clear through the Compose gateway |
+| Workspace search and comparison | PARTIALLY IMPLEMENTED | Browser search checked with one public repo. Multi-repo difference display not integration-tested |
+| Public GitHub ingestion | IMPLEMENTED AND VERIFIED | Browser and stack tests of octocat/Hello-World master with archive SHA verification |
+| Private import and OAuth | IMPLEMENTED BUT NOT VERIFIED | OAuth overlay and per-user token files. Selection and identity mismatch tested in isolation. Live authentication, private data and revocation remain unverified |
+| Git history | PARTIALLY IMPLEMENTED | Live requests returned three commits and 30 PRs. Verified changed files for one of each. Limited to first-page patches. No historical reasoning or review generation |
+| Gemini and OpenAI-compatible generation | IMPLEMENTED BUT NOT VERIFIED | No provider credentials configured |
+| Refresh and webhooks | IMPLEMENTED AND VERIFIED | Manual and locally signed push refresh, forged body rejection, delivery replay and unchanged-file reuse. Live GitHub webhook registration still requires a reachable URL |
+| Docker Compose | IMPLEMENTED AND VERIFIED | Seven-service base plus full overlay with Qdrant and Neo4j. Host-built Maven JAR and host Ollama. Alternative local-ai profile and Linux wrapper unverified |
+| PostgreSQL and RabbitMQ | IMPLEMENTED AND VERIFIED | Versioned SQL, transactional outbox, worker and broker downtime recovery, publisher confirms, consumer acknowledgements |
+| Redis, Qdrant and Neo4j | IMPLEMENTED AND VERIFIED | Redis fallback during outage, full snapshot publication, retrieval and deletion checks. Graph stores chunk edges only |
+| CI and monitoring | PARTIALLY IMPLEMENTED | Prometheus returned a live sample and Grafana provisioned six panels. Remote Actions not run |
+| Scheduled refresh | PARTIALLY IMPLEMENTED | Off by default. Tested due-job selection, deduplication and outbox insertion in PostgreSQL. No unattended long run |
+| File and vector checkpoints | IMPLEMENTED AND VERIFIED | Simulated interruption using PostgreSQL and a deterministic embedding fixture. Confirmed reuse, different SHA rejection and cleanup |
+| Multi-repo RAG, semantic cache, JPA, Flyway | NOT IMPLEMENTED | Python owns persistence and SQL migrations. Repository storage is not fully normalized |
+| Streaming chat | IMPLEMENTED AND VERIFIED | Edge stop and retry, exactly one stored answer, source navigation and gateway SSE. Process-local cancellation. A commit already in progress may finish |
+| Selective cross-encoder | IMPLEMENTED AND VERIFIED | Pinned ONNX model on CPU, verified live inference and fallback tests. Graph nDCG@10 matched baseline with increased latency |
+| Distributed tracing | PARTIALLY IMPLEMENTED | Zipkin parent links verified from Java to retrieval, reranking and generation and through the outbox to the indexing worker. Browser and individual storage spans remain open |
+
+## Verification and follow-up
+
+The latest full Compose run included the intelligence and monitoring overlays. Live tests checked unauthenticated requests, stale SHA rejection, source links, history, explicit stop and retry, ZIP indexing, GitHub archive verification, signed refresh, replay and tampering. A model response that inferred behavior from a Python declaration now falls back to source lines. A direct return question identified sum(items) from the AST. The small development evaluation is documented in [BENCHMARKS](docs/BENCHMARKS.md). See [streaming UI](docs/chat-stream.png) and [result](docs/chat-result.png).
+
+Four JUnit, 27 Python and two browser stream decoder tests passed. Ten synthetic answer checks and four source corruption checks passed. Earlier native browser checks covered import, navigation, source links, export, re-index request and deletion. The distributed browser test covered public import, file preview, workspace lookup, chat and interview navigation, and deletion. See docs/BENCHMARKS.md for evaluation limits and docs/SYSTEM_DESIGN.md for deployment and recovery.
+
+Use one worker thread in native SQLite mode. Compose runs separate API and worker processes. APP_ENV=development and SERVICE_KEY are supplied by launchers. GITHUB_TOKEN is optional for local authenticated reads. No external secrets are required for ZIP use. Docker Desktop and local Ollama were available. Both models were downloaded. No cloud credentials were used.
+
+Next priorities are live OAuth validation, a held-out model evaluation, richer semantic graph extraction, historical snapshots, robust provider controls, formal load tests, complete frontend coverage and production hardening. Local sessions share data. Raw ZIPs persist until deletion. See SECURITY.md.
+
+The latest Edge tests passed on the full Compose workspace. A separate twelve-question retrieval corpus reached mean Recall@10 of 1.0 with local embeddings. Earlier Ollama runs produced factual errors despite valid numeric references. Specific regression guards now cover those examples. No general model quality target is claimed.
+
+Verified on resumption: gateway tests distinguish upstream failures from access denial. A nested PostgreSQL rollback defect was fixed and the failed test fixture removed. The last full API run passed archive ingestion, caller retrieval, re-indexing, deterministic calculation, conversation lifecycle, GitHub import, signature checks and deletion. The REST test separately checked commits, pull requests and patches. Prometheus returned a live repository count and the provisioned Grafana dashboard contained six panels. Monitor ports are loopback 9091 and 3002. See docs/TESTING.md to repeat the checks.
+
