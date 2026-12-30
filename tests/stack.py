@@ -76,6 +76,18 @@ def check():
     wait(rid)
     new = call("overview", id=rid)
     assert new["version"] != idx["version"] and new["reused"] == 2
+    refs = [dict(id=rid, sha=row["sha"])]
+    group = call("save_workspace", name=uuid.uuid4().hex, selections=refs)["id"]
+    try:
+        assert any(
+            w["id"] == group and w["members"] == [rid] for w in call("workspaces")
+        )
+        answer = call("workspace", q="What does tax return?", selections=refs)
+        assert "price * 0.2" in answer["answers"][0]["text"]
+        assert answer["hits"][0]["repo"] == rid
+    finally:
+        call("remove_workspace", id=group)
+    print("Saved workspace and current evidence passed", flush=True)
     print("ZIP, search, cache consistency and refresh passed", flush=True)
     if os.getenv("VERIFY_CHAT"):
         entry = call(
@@ -101,12 +113,14 @@ def check():
         assert "Hello" in call("file", id=repo, q="README")
         print("GitHub archive", gh["sha"], flush=True)
         if os.getenv("VERIFY_HISTORY"):
-            for op in ("commits","pulls"):
-                events=call(op,id=repo)
+            for op in ("commits", "pulls"):
+                events = call(op, id=repo)
                 assert events and events[0]["url"].startswith("https://github.com/")
-                changes=call("diff",id=repo,q=events[0]["ref"])
-                assert changes and all(f["path"] and f["plus"]>=0 and f["minus"]>=0 for f in changes)
-                print(op,len(events),"changed files",len(changes),flush=True)
+                changes = call("diff", id=repo, q=events[0]["ref"])
+                assert changes and all(
+                    f["path"] and f["plus"] >= 0 and f["minus"] >= 0 for f in changes
+                )
+                print(op, len(events), "changed files", len(changes), flush=True)
         if os.getenv("VERIFY_WEBHOOK"):
             import hashlib, hmac, json
             from pathlib import Path

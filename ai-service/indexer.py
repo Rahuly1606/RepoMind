@@ -111,6 +111,8 @@ def parse(path, code):
     lang = LANG.get(ext, ext or "text")
     lines = code.splitlines()
     boundaries = {1: ("", "file")}
+    calls = defaultdict(set)
+    comments = set()
     partial = False
     if ext in LANG:
         try:
@@ -119,6 +121,25 @@ def parse(path, code):
             stack = [root]
             while stack:
                 node = stack.pop()
+                if "comment" in node.type:
+                    comments.update(
+                        range(node.start_point.row + 1, node.end_point.row + 2)
+                    )
+                    continue
+                if node.type in {
+                    "call",
+                    "call_expression",
+                    "method_invocation",
+                    "invocation_expression",
+                    "function_call_expression",
+                }:
+                    target = node.child_by_field_name(
+                        "function"
+                    ) or node.child_by_field_name("name")
+                    if target and target.end_byte - target.start_byte < 256:
+                        match = re.search(r"(\w+)$", target.text.decode())
+                        if match:
+                            calls[node.start_point.row + 1].add(match[1])
                 if DEFS.match(node.type):
                     name = node.child_by_field_name("name")
                     if name:
@@ -149,10 +170,22 @@ def parse(path, code):
                         start=start,
                         end=end,
                         id=digest(f"{path}:{start}:{src}".encode())[:24],
+                        calls=sorted(
+                            {
+                                name
+                                for line in range(start, end + 1)
+                                for name in calls.get(line, ())
+                            }
+                        ),
                     )
                 )
     return dict(
-        code=code, language=lang, lines=len(lines), partial=partial, chunks=chunks
+        code=code,
+        language=lang,
+        lines=len(lines),
+        partial=partial,
+        chunks=chunks,
+        comments=sorted(comments),
     )
 
 
@@ -175,7 +208,7 @@ def build(data, previous, progress, strip_root=False, checkpoints=None):
         if i % 20 == 0:
             progress(f"Parsing {i}/{len(scanned)}")
         old = saved.pop(path, None) or previous.get(path)
-        if old and old["code"] == code:
+        if old and "comments" in old and old["code"] == code:
             files[path] = old
             counts["reused"] += 1
         else:
@@ -191,15 +224,8 @@ def build(data, previous, progress, strip_root=False, checkpoints=None):
     if not chunks or len(chunks) > 30000:
         raise ValueError
     progress("Building graph")
-    names = defaultdict(list)
-    for c in chunks:
-        if c["symbol"]:
-            names[c["symbol"]].append(c["id"])
-    edges = []
-    for c in chunks:
-        for name in sorted(set(re.findall(r"\b(\w+)\s*\(", source(files, c)))):
-            if len(names[name]) == 1 and name != c["symbol"]:
-                edges.append([c["id"], names[name][0]])
+    from resolution import resolve
+    edges=resolve(files,chunks)
     progress("Embedding")
     model = os.getenv("EMBEDDING_MODEL", "")
     if model:
@@ -223,7 +249,10 @@ def build(data, previous, progress, strip_root=False, checkpoints=None):
                 checkpoints.save(
                     "vector:" + model, {c["id"]: c["vector"] for c in batch}
                 )
+    from workspace import contracts
+
     return dict(
+        contracts=contracts(files),
         files=files,
         edges=edges,
         languages=dict(Counter(f["language"] for f in files.values())),
@@ -345,8 +374,9 @@ def search(index, question, k=10, graph=True):
             {x: y for x, y in lookup[id].items() if x != "vector"},
             text=source(files, lookup[id])[:3000],
         )
-        for id, _ in fused.most_common(max(k,16) if rerank.DIR else k) if id in lookup
+        for id, _ in fused.most_common(max(k, 16) if rerank.DIR else k)
+        if id in lookup
     ]
     if graph and exact and (reverse or forward):
         return candidates[:k]
-    return rerank.order(question,candidates,exact)[:k]
+    return rerank.order(question, candidates, exact)[:k]

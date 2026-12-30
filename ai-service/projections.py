@@ -1,10 +1,13 @@
 """Version-scoped search indexes. No source text is sent to secondary databases."""
 
 import hashlib
+import re
 import json
 import os
 import uuid
 import logging
+from collections import Counter
+from threading import Lock
 
 import httpx
 import redis
@@ -19,6 +22,21 @@ CACHE = (
     else None
 )
 LOG = logging.getLogger("indexes")
+COUNTERS = Counter()
+COUNTER_LOCK = Lock()
+
+
+def count(name):
+    with COUNTER_LOCK:
+        COUNTERS[name] += 1
+
+
+def cache_metrics():
+    with COUNTER_LOCK:
+        return [
+            f"repomind_cache_{key}_total {COUNTERS[key]}"
+            for key in ("semantic_hits", "exact_hits", "misses", "errors")
+        ]
 
 
 def cypher(statement, **params):
@@ -87,6 +105,25 @@ def project(index):
                 edges=index["edges"][start : start + 500],
                 version=version,
             )
+        signals = index.get("contracts", [])
+        for start in range(0, len(signals), 500):
+            rows = [
+                [
+                    s["chunk"],
+                    s["role"],
+                    s["kind"],
+                    hashlib.sha256(s["key"].encode()).hexdigest(),
+                    s["line"],
+                ]
+                for s in signals[start : start + 500]
+            ]
+            cypher(
+                """UNWIND $rows AS r MATCH (a:Chunk {version:$version,id:r[0]})
+                MERGE (b:Contract {version:$version,kind:r[2],digest:r[3]})
+                MERGE (a)-[:REFERENCES {role:r[1],line:r[4]}]->(b)""",
+                rows=rows,
+                version=version,
+            )
         index["neo4j"] = True
 
 
@@ -125,12 +162,59 @@ def dense(index, vector):
     return None
 
 
-def cached(index, query, k, compute):
+INTENTS = [
+    (
+        r"(?:who calls|what calls|show callers of|find callers of|callers of)",
+        "callers of",
+    ),
+    (r"(?:where is|where's)", "definition of"),
+    (r"(?:what does|what will)", "return"),
+]
+
+
+def canonical(index, query):
+    """Only equivalences with one explicit, case-sensitive, known symbol."""
+    for prefix, intent in INTENTS:
+        suffix = {"definition of": r" (?:defined|declared)", "return": r" return"}.get(
+            intent, ""
+        )
+        match = re.fullmatch(
+            prefix + r" ([a-z_]\w*)" + suffix + r"\??", query.strip(), re.I | re.ASCII
+        )
+        if match:
+            symbol = match[1]
+            if (
+                sum(
+                    c["symbol"] == symbol
+                    for f in index["files"].values()
+                    for c in f["chunks"]
+                )
+                == 1
+            ):
+                return intent + " " + symbol
+    return query
+
+
+def retrieve(index, query, k):
+    from indexer import search
+
+    normalized = canonical(index, query)
+    return cached(
+        index, normalized, k, lambda: search(index, normalized, k), normalized != query
+    )
+
+
+def cached(index, query, k, compute, semantic=False):
     if CACHE is None or not index.get("version"):
         return compute()
     key = "rm:" + index["version"]
     import rerank
-    field = hashlib.sha256(json.dumps([query,k,rerank.MODEL if rerank.DIR else "base",index["model"]]).encode()).hexdigest()
+
+    field = hashlib.sha256(
+        json.dumps(
+            [query, k, rerank.MODEL if rerank.DIR else "base", index["model"]]
+        ).encode()
+    ).hexdigest()
     try:
         ids = CACHE.hget(key, field)
         if ids:
@@ -138,21 +222,34 @@ def cached(index, query, k, compute):
 
             files = index["files"]
             chunks = {c["id"]: c for f in files.values() for c in f["chunks"]}
-            return [
+            decoded = json.loads(ids)
+            if (
+                not isinstance(decoded, list)
+                or len(decoded) > k
+                or any(type(i) != str for i in decoded)
+                or len(set(decoded)) != len(decoded)
+            ):
+                raise ValueError("bad cached ranking")
+            result = [
                 dict(
                     {k: v for k, v in chunks[i].items() if k != "vector"},
                     text=source(files, chunks[i])[:3000],
                 )
-                for i in json.loads(ids)
+                for i in decoded
             ]
+            count("semantic_hits" if semantic else "exact_hits")
+            return result
     except (redis.RedisError, KeyError, ValueError):
+        count("errors")
         LOG.warning("cache miss after read error")
+    count("misses")
     hits = compute()
     try:
         CACHE.pipeline().hset(key, field, json.dumps([h["id"] for h in hits])).expire(
             key, 300
         ).execute()
     except redis.RedisError:
+        count("errors")
         LOG.warning("cache write skipped")
     return hits
 
@@ -166,3 +263,4 @@ def discard(version):
             response.raise_for_status()
     if GRAPH:
         cypher("MATCH (c:Chunk {version:$version}) DETACH DELETE c", version=version)
+        cypher("MATCH (c:Contract {version:$version}) DETACH DELETE c", version=version)

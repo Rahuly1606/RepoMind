@@ -49,7 +49,8 @@ def direct_answer(question, hits):
         and not expr.keywords
         and len(expr.args) == 1
         and isinstance(expr.args[0], ast.Name)
-        and expr.args[0].id in {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+        and expr.args[0].id
+        in {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
     ):
         # Report syntax only. Even a familiar name such as sum may be shadowed.
         return f"`{fn.name}` returns the result of `{ast.unparse(expr)}`. [{i}]"
@@ -100,10 +101,10 @@ def verify_hits(index, hits):
 
 
 def validate(result, hits, selected=None):
-    raw_refs=re.findall(r"\[(\d+)\]",result)
-    if any(len(n)>5 for n in raw_refs):
+    raw_refs = re.findall(r"\[(\d+)\]", result)
+    if any(len(n) > 5 for n in raw_refs):
         return REJECT
-    refs=[int(n) for n in raw_refs]
+    refs = [int(n) for n in raw_refs]
     if not refs or any(not 1 <= i <= len(hits) for i in refs):
         return REJECT
     if selected is not None and (type(selected) is not int or selected not in refs):
@@ -113,7 +114,17 @@ def validate(result, hits, selected=None):
     )
     # Reject invented literal symbols, unsupported type assertions and test outcomes.
     for literal in re.findall(r"`([A-Za-z_][\w.]*)`", result):
-        if literal not in text:
+        if not re.search(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", text):
+            return REJECT
+    for verb, operator in {
+        r"adds?|adding|sums?|summing": r"\+|\bsum\s*\(",
+        r"subtracts?|subtracting": r"-",
+        r"multiplies|multiply|multiplying": r"(?<!\*)\*(?!\*)",
+        r"divides?|dividing": r"/",
+    }.items():
+        if re.search(r"\b(?:" + verb + r")\b", result, re.I) and not re.search(
+            operator, text
+        ):
             return REJECT
     # A partial source window cannot establish a global absence.
     if re.search(

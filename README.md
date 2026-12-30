@@ -90,3 +90,18 @@ See [API](docs/API_DOCUMENTATION.md), [design](docs/ARCHITECTURE.md), [retrieval
 
 With Docker Desktop, Maven, Java 21, Python and the two Ollama models described above, run `./scripts/compose.ps1 -Full -Intelligence -Monitoring` from PowerShell. The first run downloads a pinned quantized cross-encoder and tokenizer. Later runs verify cached files. Open [RepoMind](http://127.0.0.1:3001) and [Zipkin](http://127.0.0.1:9411). Use Ask AI on an indexed repository. Stop generation cancels an active request. See [streaming](docs/chat-stream.png), [source citations](docs/chat-result.png) and [test instructions](docs/TESTING.md).
 
+
+## Cross-repository analysis
+
+In **Compare**, choose one to six indexed snapshots and enter a question such as `Which services use /orders?`. Enter a name and choose Save workspace to reuse the selection after refresh. Removing a saved workspace keeps the repositories. Expand a connection to inspect both endpoints. Each source shows the repository, branch, short commit or archive hash, path and lines. Change the selection to clear previous results. File comparison below the search works independently.
+
+[Workspace screenshot](docs/workspace.png) · [Retrieval and caching](docs/RAG_PIPELINE.md) · [Graph limits](docs/KNOWLEDGE_GRAPH.md)
+
+
+## Workspace follow-ups
+
+In Compare, ask `Which services use /orders?` followed by `Who calls it?`. The second question shows the interpreted route and uses fresh retrieval. Choose **New conversation** to discard prior turns. Changing selections also resets the discussion. Save workspace keeps membership only.
+
+Enable **Generate explanation with the configured AI provider** to request model claims alongside source excerpts. The default provider is local Ollama. With cloud access explicitly enabled, selected excerpts, paths and recent question context may be sent to that provider. No generated explanation is shown if generation fails or all claims fail validation.
+
+[Follow-up example](docs/workspace-followup.png) · [Workspace API](docs/API_DOCUMENTATION.md)

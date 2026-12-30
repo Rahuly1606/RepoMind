@@ -16,6 +16,22 @@ from test_local import DATA
 
 
 class Decoder(unittest.TestCase):
+    def test_no_cross_line_support(self):
+        hit = dict(
+            path="sum.py",
+            text="def price(value: int):\n    extra = value + 3\n    return value * 3",
+        )
+        for answer in [
+            "Adds 3.",
+            "Returns an integer.",
+            "Returns \x60extra\x60.",
+            "Returns \x60val\x60.",
+        ]:
+            self.assertIsNone(streaming.grounded(dict(line=3, answer=answer), [hit]))
+        self.assertIsNotNone(
+            streaming.grounded(dict(line=3, answer="Multiplies by 3."), [hit])
+        )
+
     def test_declaration_cannot_prove_behavior(self):
         hit = dict(path="a.py", text="def subtotal(items):\n    return sum(items)")
         claim = dict(line=1, answer="Subtotal combines the items.")

@@ -65,6 +65,9 @@ def init():
         create table if not exists delivery(id text primary key, received timestamp default current_timestamp);
         update repo set state='Queued' where job is not null;
         """)
+        db.executescript(
+            (Path(__file__).with_name("migrations") / "005.sql").read_text()
+        )
 
 
 def github(remote, suffix, archive=False, token=""):
@@ -280,6 +283,7 @@ def metrics():
                 lines.append(
                     f"repomind_{name} {db.execute(query).fetchone()['amount']}"
                 )
+    lines.extend(projections.cache_metrics())
     return PlainTextResponse("\n".join(lines) + "\n")
 
 
@@ -324,8 +328,16 @@ async def push(request: HttpRequest):
         return {"queued": len(rows)}
 
 
+class Selection(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    sha: str = Field(min_length=1, max_length=64)
+
+
 class Request(BaseModel):
-    stream_id:uuid.UUID|None=None
+    context: str = Field("", max_length=8192)
+    explain: bool = False
+    selections: list[Selection] = Field(default_factory=list, max_length=6)
+    stream_id: uuid.UUID | None = None
     op: str = "list"
     id: str = Field("", max_length=64)
     name: str = Field("", max_length=150)
@@ -435,63 +447,244 @@ def health():
 
 
 @app.post("/action")
-def action(r: Request, x_owner: str = Header(), x_key: str = Header(),traceparent:str=Header("")):
+def action(
+    r: Request,
+    x_owner: str = Header(),
+    x_key: str = Header(),
+    traceparent: str = Header(""),
+):
     if not hmac.compare_digest(KEY, x_key):
         raise HTTPException(403)
-    if r.op=="stop" and r.stream_id:
-        return streaming.cancel((x_owner,r.id,r.stream_id))
+    if r.op == "stop" and r.stream_id:
+        return streaming.cancel((x_owner, r.id, r.stream_id))
     try:
-        with telemetry.span("api.action",traceparent),closing(connect()) as db, db:
+        with telemetry.span("api.action", traceparent), closing(connect()) as db, db:
             if POSTGRES and telemetry.header():
-                db.execute("select set_config('repomind.traceparent',?,true)",(telemetry.header(),))
+                db.execute(
+                    "select set_config('repomind.traceparent',?,true)",
+                    (telemetry.header(),),
+                )
             return execute(db, r, x_owner)
     except httpx.HTTPError:
         raise HTTPException(
             503, "Check GitHub access, branch or configured model availability"
         )
     except INTEGRITY:
+        if r.op == "save_workspace":
+            raise HTTPException(
+                409, "Workspace name already used or selection changed."
+            )
         raise HTTPException(409, "Duplicate repository or stale request")
     except (KeyError, ValueError):
         raise HTTPException(400, "Invalid input or missing configuration")
 
 
-def revision(db,r):
-    return db.execute("select coalesce(max(rowid),0) as last_id from chat where repo=? and topic=?",
-                      (r.id,r.topic)).fetchone()["last_id"]
+def revision(db, r):
+    return db.execute(
+        "select coalesce(max(rowid),0) as last_id from chat where repo=? and topic=?",
+        (r.id, r.topic),
+    ).fetchone()["last_id"]
 
 
 @app.post("/stream")
-def stream(r:Request,x_owner:str=Header(),x_key:str=Header(),traceparent:str=Header("")):
-    if not hmac.compare_digest(KEY,x_key):
+def stream(
+    r: Request,
+    x_owner: str = Header(),
+    x_key: str = Header(),
+    traceparent: str = Header(""),
+):
+    if not hmac.compare_digest(KEY, x_key):
         raise HTTPException(403)
-    if r.op!="ask" or not r.q.strip() or not r.topic.strip() or not r.sha:
-        raise HTTPException(422,"A topic, question and snapshot are required")
+    if r.op != "ask" or not r.q.strip() or not r.topic.strip() or not r.sha:
+        raise HTTPException(422, "A topic, question and snapshot are required")
     with closing(connect()) as db:
-        row=db.execute("select sha from repo where id=? and owner=?",(r.id,x_owner)).fetchone()
+        row = db.execute(
+            "select sha from repo where id=? and owner=?", (r.id, x_owner)
+        ).fetchone()
         if not row:
             raise HTTPException(404)
-        if row["sha"]!=r.sha:
+        if row["sha"] != r.sha:
             raise HTTPException(409)
 
     def prepare():
         with closing(connect()) as db:
-            return execute(db,r,x_owner,prepare_only=True)
+            return execute(db, r, x_owner, prepare_only=True)
 
-    def save(entry,version,previous):
-        with closing(connect()) as db,db:
+    def save(entry, version, previous):
+        with closing(connect()) as db, db:
             if not POSTGRES:
                 db.execute("begin immediate")
-            lock=" for update" if POSTGRES else ""
-            row=db.execute("select sha,snapshot from repo where id=? and owner=?"+lock,(r.id,x_owner)).fetchone()
-            if not row or row["sha"]!=r.sha or json.loads(row["snapshot"]).get("version")!=version or revision(db,r)!=previous:
+            lock = " for update" if POSTGRES else ""
+            row = db.execute(
+                "select sha,snapshot from repo where id=? and owner=?" + lock,
+                (r.id, x_owner),
+            ).fetchone()
+            if (
+                not row
+                or row["sha"] != r.sha
+                or json.loads(row["snapshot"]).get("version") != version
+                or revision(db, r) != previous
+            ):
                 raise HTTPException(409)
-            db.execute("insert into chat(repo,topic,entry) values(?,?,?)",(r.id,r.topic,json.dumps(entry)))
+            db.execute(
+                "insert into chat(repo,topic,entry) values(?,?,?)",
+                (r.id, r.topic, json.dumps(entry)),
+            )
 
-    return StreamingResponse(streaming.events(prepare,save,r.q,traceparent,(x_owner,r.id,r.stream_id or uuid.uuid4())),media_type="text/event-stream",
-                             headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
+    return StreamingResponse(
+        streaming.events(
+            prepare,
+            save,
+            r.q,
+            traceparent,
+            (x_owner, r.id, r.stream_id or uuid.uuid4()),
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
-def execute(db, r, owner,prepare_only=False):
+def authorized_index(row, owner, op):
+    index = json.loads(row["snapshot"])
+    token = ""
+    if row["remote"] and (
+        index.get("requires_token") or op in ("commits", "pulls", "diff")
+    ):
+        token = authorized_token(owner)
+        if index.get("requires_token"):
+            if not token:
+                raise HTTPException(
+                    403, "Restore GitHub access or delete this repository"
+                )
+            if owner != "development":
+                github(row["remote"], "/commits/" + row["sha"], token=token)
+    return index, token
+
+
+def workspace_answer(db, r, owner):
+    import workspace
+    import asyncio
+    import dialogue
+
+    if (
+        not r.q.strip()
+        or not r.selections
+        or len({s.id for s in r.selections}) != len(r.selections)
+    ):
+        raise HTTPException(422, "Choose distinct repositories and enter a question.")
+    versions = {}
+    models = set()
+    marks = ",".join("?" for _ in r.selections)
+    version = (
+        "snapshot::json->>'version'"
+        if POSTGRES
+        else "json_extract(snapshot,'$.version')"
+    )
+
+    def current():
+        rows = db.execute(
+            f"select id,sha,{version} as v from repo where owner=? and id in ({marks})",
+            (owner, *(s.id for s in r.selections)),
+        ).fetchall()
+        return {x["id"]: (x["sha"], x["v"]) for x in rows}
+
+    initial = current()
+    if len(initial) != len(r.selections):
+        raise HTTPException(404)
+    anchor, history = dialogue.read(KEY, r.context, owner, initial)
+    question = dialogue.resolve_question(r.q.strip(), anchor)
+    if question == r.q.strip():
+        history = []
+
+    def selected():
+        for s in r.selections:
+            row = db.execute(
+                "select remote,sha,snapshot from repo where id=? and owner=?",
+                (s.id, owner),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404)
+            if row["sha"] != s.sha or not row["snapshot"]:
+                raise HTTPException(409, "Snapshot changed. Refresh the workspace.")
+            index, _ = authorized_index(row, owner, "workspace")
+            versions[s.id] = index["version"]
+            models.add(index.get("model"))
+            yield s.id, index
+
+    with telemetry.span("workspace.retrieve"):
+        result = workspace.analyze(selected(), question, len(r.selections))
+    subject = dialogue.focus(
+        result, question, next(iter(models)) if len(models) == 1 else None
+    )
+    result["resolved"] = question
+    result["context"] = dialogue.issue(
+        KEY, owner, initial, subject, [*history, question[:200]]
+    )
+    if r.explain:
+        result["claims"] = asyncio.run(
+            dialogue.explain(
+                question,
+                result["hits"],
+                history,
+                result["links"][0]["refs"] if result.get("match") else None,
+            )
+        )
+    # Recheck the entire selection in one statement, including same-SHA reindexes.
+    if current() != initial or initial != {
+        s.id: (s.sha, versions[s.id]) for s in r.selections
+    }:
+        raise HTTPException(409, "Workspace changed. Retry the question.")
+    return result
+
+
+def execute(db, r, owner, prepare_only=False):
+    if r.op == "workspaces":
+        groups = {}
+        for row in db.execute(
+            """select w.id,w.name,r.id as member from workspace w
+            left join workspace_member m on w.id=m.workspace_id
+            left join repo r on r.id=m.repo_id and r.owner=w.owner
+            where w.owner=? order by w.name,r.id""",
+            (owner,),
+        ):
+            group = groups.setdefault(
+                row["id"], dict(id=row["id"], name=row["name"], members=[])
+            )
+            if row["member"]:
+                group["members"].append(row["member"])
+        return list(groups.values())
+    if r.op == "remove_workspace":
+        if not db.execute(
+            "delete from workspace where owner=? and id=?", (owner, r.id)
+        ).rowcount:
+            raise HTTPException(404)
+        return {}
+    if r.op == "save_workspace":
+        if (
+            not r.name.strip()
+            or not r.selections
+            or len(set(s.id for s in r.selections)) != len(r.selections)
+        ):
+            raise HTTPException(
+                422, "Choose distinct repositories and a workspace name."
+            )
+        wid = uuid.uuid4().hex
+        db.execute(
+            "insert into workspace(id,owner,name) values(?,?,?)",
+            (wid, owner, r.name.strip()),
+        )
+        for s in r.selections:
+            if not db.execute(
+                """insert into workspace_member(workspace_id,repo_id)
+                select ?,id from repo where owner=? and id=? and sha=? and snapshot is not null""",
+                (wid, owner, s.id, s.sha),
+            ).rowcount:
+                raise HTTPException(
+                    409, "Selection unavailable. Refresh your repositories."
+                )
+        return dict(id=wid)
+    if r.op == "workspace":
+        return workspace_answer(db, r, owner)
     if r.op == "list":
         return db.execute(
             "select id,name,branch,state,sha,updated,job is not null as busy from repo where owner=? order by rowid desc",
@@ -545,19 +738,7 @@ def execute(db, r, owner,prepare_only=False):
         return {}
     if not row["snapshot"] or (r.sha and row["sha"] != r.sha):
         raise HTTPException(409, "Snapshot unavailable. Reopen the repository.")
-    index = json.loads(row["snapshot"])
-    token = ""
-    if row["remote"] and (
-        index.get("requires_token") or r.op in ("commits", "pulls", "diff")
-    ):
-        token = authorized_token(owner)
-        if index.get("requires_token"):
-            if not token:
-                raise HTTPException(
-                    403, "Restore GitHub access or delete this repository"
-                )
-            if owner != "development":
-                github(row["remote"], "/commits/" + row["sha"], token=token)
+    index, token = authorized_index(row, owner, r.op)
     files = index["files"]
     if r.op == "overview":
         for f in files.values():
@@ -626,7 +807,7 @@ def execute(db, r, owner,prepare_only=False):
     if r.op == "forget":
         db.execute("delete from chat where repo=? and topic=?", (r.id, r.topic))
         return {}
-    previous_id=revision(db,r) if prepare_only else None
+    previous_id = revision(db, r) if prepare_only else None
     history = [
         json.loads(x["entry"])
         for x in db.execute(
@@ -637,17 +818,13 @@ def execute(db, r, owner,prepare_only=False):
     if r.op == "history":
         return history
     if r.op == "search":
-        return verify_hits(
-            index, projections.cached(index, r.q, 10, lambda: search(index, r.q))
-        )
+        return verify_hits(index, projections.retrieve(index, r.q, 10))
     if r.op == "ask" and r.q.strip():
         previous = [x for x in history if x["sha"] == row["sha"]]
         query = r.q + (" " + previous[-1]["q"][:150] if previous else "")
-        hits = verify_hits(
-            index, projections.cached(index, query, 5, lambda: search(index, query, 5))
-        )
+        hits = verify_hits(index, projections.retrieve(index, query, 5))
         if prepare_only:
-            return hits,previous,row["sha"],index.get("version"),previous_id
+            return hits, previous, row["sha"], index.get("version"), previous_id
         result = answer(r.q, hits, previous)
         if result == REJECT:
             result += "\n" + matching_lines(hits, r.q)

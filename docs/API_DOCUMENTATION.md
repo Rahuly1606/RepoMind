@@ -34,3 +34,23 @@ Send POST /api?mode=stream with the workspace session cookie, X-RepoMind set to 
 Check the HTTP status before parsing SSE. Decode UTF-8 across packet boundaries. Ignore heartbeat comments. Each data event is JSON with status, claim, done or error. Claims can carry a status. Display claims provisionally until done supplies the stored entry. Treat EOF before done as interrupted and reload history before retrying. Use X-Trace-Id to look up the request in Zipkin.
 
 To stop, POST /api with op set to stop and the same id and stream_id. The response includes a cancelled boolean. Cancellation is scoped to owner and repository in one API process. It cannot undo a database commit already underway. A changed index or conversation may require reopening before retrying.
+
+## Workspace query
+
+POST /api with the usual session and X-RepoMind header. Get current selections from list.
+
+```json
+{"op":"workspace","q":"Which services use /orders?","selections":[{"id":"STORE_ID","sha":"STORE_SHA"},{"id":"API_ID","sha":"API_SHA"}]}
+```
+
+Supply one to six distinct IDs and nonempty snapshot hashes. The response contains answers, hits, links and truncated. Each answer carries a repository ID. Its bracketed number is a one-based index into hits across the entire response. Each link includes per-repository source references and zero or more possible source/destination ID pairs in routes. Resolve IDs against the selected repositories. Never display a result with a different selection. A missing or foreign repository returns 404. A stale or replaced snapshot returns 409. Invalid selections return 422. A failed repository aborts the whole request. The operation writes no chat history.
+
+## Saved workspaces
+
+Use save_workspace with a name and the same selections array as workspace. The server verifies all current memberships and snapshot hashes in a single transaction. An invalid member rolls back the new group. A duplicate name for the same owner returns 409. Use workspaces to list owned groups and their current member IDs. Use remove_workspace with the group id to delete the selection and keep the repositories. A saved selection grants no additional permissions. Resolve member IDs against list before submitting each workspace query.
+
+## Workspace follow-ups
+
+A workspace result includes resolved and context. Return the previous context unchanged with the next workspace request, the same selections and a new q. Set explain to true to request additional claims. The claims array may be empty when evidence, configuration or generation is insufficient. Each bracketed reference belongs to that turn's hits. The match field, when present, describes the first relationship as literal or semantic.
+
+The signed context is readable by the client. It includes recent question fragments, a subject, a hash of owner and snapshot versions, and an expiry 30 minutes after issue. Treat it like conversation data. Do not log it or include it in a URL. Selection order can change. Reindexing even the same commit, changing membership, changing owners or altering the token invalidates the context. On 409 start a fresh question without context. On 422 specify a route, topic or symbol explicitly. Authorization still runs on every turn. Context is not an access credential.

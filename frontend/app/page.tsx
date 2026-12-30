@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
+import Workspace from "./workspace";
 import Practice from "./practice";
 import { readStream } from "./stream";
 import {
@@ -92,9 +93,6 @@ export default function Page() {
     }[]
   >([]);
   const [topics, setTopics] = useState<string[]>([]);
-  const [workspaceHits, setWorkspaceHits] = useState<
-    { repo: Repo; hit: Chunk }[]
-  >([]);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const [pending, setPending] = useState<{
@@ -173,7 +171,7 @@ export default function Page() {
     feed([]);
     setDiff([]);
     setTopics([]);
-    setWorkspaceHits([]);
+
     remember([]);
     type("");
     if (repo?.sha)
@@ -1029,48 +1027,23 @@ export default function Page() {
                 )}
                 {tab === "Compare" && (
                   <>
-                    <form
-                      className="bar"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const n = generation.current;
-                        run(async () => {
-                          const found = [];
-                          for (const r of repos.filter((r) => r.sha)) {
-                            if (n !== generation.current) return;
-                            const matches: Chunk[] = await api("search", {
-                              id: r.id,
-                              sha: r.sha,
-                              q: query,
-                            });
-                            found.push(
-                              ...matches
-                                .slice(0, 3)
-                                .map((hit) => ({ repo: r, hit })),
-                            );
-                          }
-                          if (n === generation.current) setWorkspaceHits(found);
-                        });
-                      }}
-                    >
-                      <input
-                        aria-label="Search all indexed repositories"
-                        required
-                        value={query}
-                        onChange={(e) => type(e.target.value)}
-                        placeholder="Search across indexed repositories"
-                      />
-                      <button disabled={busy}>Search workspace</button>
-                    </form>
-                    {workspaceHits.map(({ repo: r, hit }) => (
-                      <details className="box" key={r.id + hit.id}>
-                        <summary>
-                          {r.name} · {r.branch} · {r.sha.slice(0, 8)} ·{" "}
-                          {hit.path} L{hit.start}–{hit.end}
-                        </summary>
-                        <pre>{hit.text}</pre>
-                      </details>
-                    ))}
+                    <Workspace
+                      api={api}
+                      key={id + repos.map((r) => r.id + r.sha).join()}
+                      repos={repos}
+                      active={id}
+                      ask={(q, selected, context, explain) =>
+                        api("workspace", {
+                          q,
+                          context,
+                          explain,
+                          selections: selected.map(({ id, sha }) => ({
+                            id,
+                            sha,
+                          })),
+                        })
+                      }
+                    />{" "}
                     {repos
                       .filter((r) => r.sha && r.id !== id)
                       .map((r) => (
