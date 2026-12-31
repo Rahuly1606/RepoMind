@@ -326,12 +326,18 @@ async def events(prepare, save, question, traceparent, key=None):
             async with asyncio.timeout(135):
                 with span("retrieval.verify"):
                     context = await asyncio.to_thread(prepare)
-                hits, history, sha, version, revision = context
+                hits, history, sha, version, revision, *observed = context
                 await queue.put(dict(status="Checking evidence…"))
                 parts = []
-                async for part in generate(question, hits, history):
-                    parts.append(part)
-                    await queue.put(dict(claim=part, status="Verifying response…"))
+                if observed and observed[0]:
+                    parts.append(observed[0])
+                    await queue.put(
+                        dict(claim=observed[0], status="Verifying response…")
+                    )
+                else:
+                    async for part in generate(question, hits, history):
+                        parts.append(part)
+                        await queue.put(dict(claim=part, status="Verifying response…"))
                 entry = dict(q=question, answer="\n".join(parts), sha=sha, hits=hits)
                 await asyncio.to_thread(save, entry, version, revision)
                 await queue.put(dict(done=entry))

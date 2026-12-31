@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict
-from evidence import direct_answer, verify_hits
+from evidence import direct_answer, verify_hits, caller_answer
 from indexer import source
 import projections
 
@@ -217,7 +217,9 @@ def analyze(selected, question, count):
                     if score > best[0] and len(line) <= 240:
                         best = (score, f"L{n}  {line.strip()} [{i}]")
             literal = best[1] or "No verified matching line."
-        answers.append(dict(repo=rid, text=literal))
+        answers.append(
+            dict(repo=rid, text=caller_answer(index, question, found, base) or literal)
+        )
         if count == 1:
             continue
         for record in records:

@@ -23,6 +23,8 @@ from indexer import build, digest, search, LIMIT
 import projections
 import telemetry
 import streaming
+import conversations
+from evidence import caller_answer
 from fastapi.responses import StreamingResponse
 from credentials import github_token
 from evidence import verify_hits, validate, matching_lines, direct_answer, REJECT
@@ -67,6 +69,9 @@ def init():
         """)
         db.executescript(
             (Path(__file__).with_name("migrations") / "005.sql").read_text()
+        )
+        db.executescript(
+            (Path(__file__).with_name("migrations") / "006.sql").read_text()
         )
 
 
@@ -201,6 +206,8 @@ def process(row):
                         row["job"],
                     ),
                 ).rowcount
+                if changed and row["snapshot"]:
+                    conversations.invalidate(db, row["id"])
                 if POSTGRES and not changed:
                     db.execute(
                         "insert into retired values(?) on conflict do nothing",
@@ -334,6 +341,10 @@ class Selection(BaseModel):
 
 
 class Request(BaseModel):
+    workspace_id: str = Field("", max_length=64)
+    thread_id: str = Field("", max_length=64)
+    revision: int = Field(0, ge=0, lt=2147483647)
+    before: int = Field(0, ge=0, lt=2147483647)
     context: str = Field("", max_length=8192)
     explain: bool = False
     selections: list[Selection] = Field(default_factory=list, max_length=6)
@@ -567,7 +578,7 @@ def workspace_answer(db, r, owner):
     import dialogue
 
     if (
-        not r.q.strip()
+        (r.op == "workspace" and not r.q.strip())
         or not r.selections
         or len({s.id for s in r.selections}) != len(r.selections)
     ):
@@ -591,10 +602,10 @@ def workspace_answer(db, r, owner):
     initial = current()
     if len(initial) != len(r.selections):
         raise HTTPException(404)
-    anchor, history = dialogue.read(KEY, r.context, owner, initial)
-    question = dialogue.resolve_question(r.q.strip(), anchor)
-    if question == r.q.strip():
-        history = []
+    if r.workspace_id:
+        conversations.check(db, r, owner)
+    elif r.thread_id or r.revision or r.op != "workspace":
+        raise HTTPException(422, "Select a saved workspace.")
 
     def selected():
         for s in r.selections:
@@ -611,6 +622,22 @@ def workspace_answer(db, r, owner):
             models.add(index.get("model"))
             yield s.id, index
 
+    if r.op != "workspace":
+        for _ in selected():
+            pass
+        response = conversations.manage(db, r, owner, initial)
+        if current() != initial:
+            raise HTTPException(409, "Workspace changed.")
+        return response
+    token = (
+        conversations.context(db, r, owner, initial, KEY)
+        if r.workspace_id
+        else r.context
+    )
+    anchor, history = dialogue.read(KEY, token, owner, initial)
+    question = dialogue.resolve_question(r.q.strip(), anchor)
+    if question == r.q.strip():
+        history = []
     with telemetry.span("workspace.retrieve"):
         result = workspace.analyze(selected(), question, len(r.selections))
     subject = dialogue.focus(
@@ -630,10 +657,21 @@ def workspace_answer(db, r, owner):
             )
         )
     # Recheck the entire selection in one statement, including same-SHA reindexes.
+    if r.workspace_id:
+        if POSTGRES:
+            db.execute(
+                f"select id from repo where owner=? and id in ({marks}) order by id for share",
+                (owner, *sorted(versions)),
+            ).fetchall()
+        elif not db.in_transaction:
+            db.execute("begin immediate")
+        conversations.check(db, r, owner)
     if current() != initial or initial != {
         s.id: (s.sha, versions[s.id]) for s in r.selections
     }:
         raise HTTPException(409, "Workspace changed. Retry the question.")
+    if r.workspace_id:
+        conversations.append(db, r, owner, initial, result, subject)
     return result
 
 
@@ -683,7 +721,7 @@ def execute(db, r, owner, prepare_only=False):
                     409, "Selection unavailable. Refresh your repositories."
                 )
         return dict(id=wid)
-    if r.op == "workspace":
+    if r.op in ("workspace", "threads", "thread", "remove_thread", "rename_thread"):
         return workspace_answer(db, r, owner)
     if r.op == "list":
         return db.execute(
@@ -722,6 +760,7 @@ def execute(db, r, owner, prepare_only=False):
     if not row:
         raise HTTPException(404)
     if r.op == "delete":
+        conversations.invalidate(db, r.id)
         db.execute("delete from repo where id=?", (r.id,))
         return {}
     if r.op == "refresh":
@@ -823,9 +862,17 @@ def execute(db, r, owner, prepare_only=False):
         previous = [x for x in history if x["sha"] == row["sha"]]
         query = r.q + (" " + previous[-1]["q"][:150] if previous else "")
         hits = verify_hits(index, projections.retrieve(index, query, 5))
+        observed = caller_answer(index, r.q, hits)
         if prepare_only:
-            return hits, previous, row["sha"], index.get("version"), previous_id
-        result = answer(r.q, hits, previous)
+            return (
+                hits,
+                previous,
+                row["sha"],
+                index.get("version"),
+                previous_id,
+                observed,
+            )
+        result = observed or answer(r.q, hits, previous)
         if result == REJECT:
             result += "\n" + matching_lines(hits, r.q)
         entry = dict(q=r.q, answer=result, hits=hits, sha=row["sha"])

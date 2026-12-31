@@ -82,9 +82,18 @@ def check():
         assert any(
             w["id"] == group and w["members"] == [rid] for w in call("workspaces")
         )
-        answer = call("workspace", q="What does tax return?", selections=refs)
+        answer = call(
+            "workspace", q="What does tax return?", selections=refs, workspace_id=group
+        )
         assert "price * 0.2" in answer["answers"][0]["text"]
         assert answer["hits"][0]["repo"] == rid
+        thread = call(
+            "thread", workspace_id=group, selections=refs, thread_id=answer["thread_id"]
+        )
+        assert thread["turns"][0]["result"]["answers"] == answer["answers"]
+        call("refresh", id=rid)
+        wait(rid)
+        assert call("threads", workspace_id=group, selections=refs) == []
     finally:
         call("remove_workspace", id=group)
     print("Saved workspace and current evidence passed", flush=True)

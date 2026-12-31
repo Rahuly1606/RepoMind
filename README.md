@@ -100,8 +100,17 @@ In **Compare**, choose one to six indexed snapshots and enter a question such as
 
 ## Workspace follow-ups
 
-In Compare, ask `Which services use /orders?` followed by `Who calls it?`. The second question shows the interpreted route and uses fresh retrieval. Choose **New conversation** to discard prior turns. Changing selections also resets the discussion. Save workspace keeps membership only.
+In Compare, ask `Which services use /orders?` followed by `Who calls it?`. The second question shows the interpreted route and uses fresh retrieval. Choose **New conversation** to start a separate discussion. Custom selections keep recent turns in memory. Save a workspace before asking to keep the conversation in the database.
 
 Enable **Generate explanation with the configured AI provider** to request model claims alongside source excerpts. The default provider is local Ollama. With cloud access explicitly enabled, selected excerpts, paths and recent question context may be sent to that provider. No generated explanation is shown if generation fails or all claims fail validation.
 
 [Follow-up example](docs/workspace-followup.png) · [Workspace API](docs/API_DOCUMENTATION.md)
+
+
+## Saved conversations and profiles
+
+Open Compare, select a named workspace and ask a question. Reopen the same workspace after a reload and select a thread from Saved conversations. You can rename a thread, load earlier turns or delete it. A second reply based on the same revision is rejected. Reopen the thread before retrying.
+
+**Retention:** Removing a workspace, deleting a member repository or successfully re-indexing any member clears the affected saved conversations, including on a same-commit rebuild. This prevents serving evidence from a retired index. A failed refresh leaves the active snapshot in place.
+
+Use Profile to change your display name or sign out all sessions for the current account. Development sessions share one account. The [deployment guide](docs/DEPLOYMENT_GUIDE.md) explains the GitHub OAuth configuration and the [database guide](docs/DATABASE_DESIGN.md) explains schema ownership. See the [saved conversation example](docs/persistent-workspace.png).

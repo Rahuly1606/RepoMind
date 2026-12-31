@@ -77,6 +77,16 @@ def check(rid, import_trace):
         json.loads(line[6:]) for line in exact.iter_lines() if line.startswith("data: ")
     ]
     assert "returns the result of `sum(items)`" in completed[-1]["done"]["answer"]
+    caller = client.post(endpoint, json=request | {"q": "Who calls subtotal?"})
+    caller.raise_for_status()
+    messages = [
+        json.loads(line[6:])
+        for line in caller.iter_lines()
+        if line.startswith("data: ")
+    ]
+    answer = messages[-1]["done"]["answer"]
+    assert "Possible callers of subtotal [" in answer and "checkout [" in answer, answer
+    print("Verified caller evidence", answer)
     print("Live stream and traces passed")
 
 

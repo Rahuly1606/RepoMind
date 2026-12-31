@@ -3,6 +3,7 @@
 import base64
 import subprocess
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from stack import client, call, wait, url
 from test_workspace import FRONT, BACK, archive
 
@@ -34,6 +35,33 @@ def run(created):
         created.append(rid)
         rows.append(wait(rid))
     refs = [dict(id=r["id"], sha=r["sha"]) for r in rows]
+    group = call("save_workspace", name="Race " + tag, selections=refs)["id"]
+    try:
+        saved = dict(selections=refs, workspace_id=group)
+        first = call("workspace", q="Which services use /orders?", **saved)
+        tid = first["thread_id"]
+
+        def reply(_):
+            return client.post(
+                url,
+                json=dict(
+                    op="workspace",
+                    q="Who calls it?",
+                    thread_id=tid,
+                    revision=1,
+                    **saved,
+                ),
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codes = sorted(pool.map(reply, [0, 1]))
+        assert codes == [200, 409], codes
+        resumed = call("thread", thread_id=tid, **saved)
+        assert len(resumed["turns"]) == 2 and resumed["revision"] == 2
+        assert resumed["turns"][-1]["result"]["resolved"] == "Who calls GET /orders?"
+        print("Simultaneous replies committed once", flush=True)
+    finally:
+        call("remove_workspace", id=group)
     output = call("workspace", selections=refs, q="Which services use /orders?")
     assert {a["repo"] for a in output["answers"]} == set(created)
     assert all("/orders" in a["text"] for a in output["answers"])

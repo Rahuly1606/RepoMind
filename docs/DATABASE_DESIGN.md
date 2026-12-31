@@ -11,3 +11,11 @@ Back up the entire stopped database in .data/repos.db. Treat it as sensitive. De
 ## Saved repository selections
 
 Migration 005 adds workspace and workspace_member to PostgreSQL. Native SQLite installs the same two tables. Workspace names are unique per owner and membership is unique per workspace and repository. Foreign keys cascade membership deletion from either parent. Removing a workspace preserves the repository and all its conversations. Deleting the final repository leaves an empty selection. Group membership follows repository IDs across refreshes. Retrieval validates access and snapshot hashes independently.
+
+## Gateway identity schema
+
+Flyway creates and versions the gateway schema separately from the repository schema. The initial migration under backend/src/main/resources/db/migration creates account and external_identity. Spring Data JPA handles profiles and optimistic versioning. Hibernate validates the schema on startup. The account session epoch supports account-wide revocation. The gateway does not store a GitHub access token in these tables.
+
+Compose uses PostgreSQL. Native development uses in-memory H2 for gateway profiles, so restarting that gateway resets its local profile. Python continues to own repository, index, outbox and conversation transactions in its versioned schema. Native repository storage remains SQLite.
+
+Migration 006 adds workspace_thread and workspace_turn. A thread references the saved workspace and records a fingerprint of the owner and selected snapshot versions. A turn stores the original question, resolved subject, source excerpts, links and any model claims. It excludes the signed client context. Successful index replacement and repository deletion purge affected threads in the same transaction. Workspace and thread deletion cascade. Backups can retain older copies.

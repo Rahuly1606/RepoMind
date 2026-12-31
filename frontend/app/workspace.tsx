@@ -2,7 +2,11 @@ import { useState, useEffect } from "react";
 
 type Repo = { id: string; sha: string; name: string; branch: string };
 type Group = { id: string; name: string; members: string[] };
+type Thread = { id: string; revision: number; title: string };
+type Turn = { q: string; result: Result; position: number };
 type Result = {
+  thread_id?: string;
+  revision?: number;
   context: string;
   resolved: string;
   match?: "literal" | "semantic";
@@ -35,17 +39,10 @@ export default function Workspace({
   api,
   repos,
   active,
-  ask,
 }: {
   api: (op: string, data?: object) => Promise<unknown>;
   repos: Repo[];
   active: string;
-  ask: (
-    q: string,
-    selections: Repo[],
-    context: string,
-    explain: boolean,
-  ) => Promise<Result | null>;
 }) {
   const options = repos
     .filter((r) => r.sha)
@@ -53,9 +50,12 @@ export default function Workspace({
   const [ids, select] = useState(options.slice(0, 6).map((r) => r.id));
   const [q, setQ] = useState("");
   const [result, set] = useState<Result | null>(null);
-  const [turns, remember] = useState<{ q: string; result: Result }[]>([]);
+  const [turns, remember] = useState<Turn[]>([]);
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [thread, openThread] = useState<Thread>();
   const [explain, generate] = useState(false);
   function reset() {
+    openThread(undefined);
     remember([]);
     set(null);
     setQ("");
@@ -66,6 +66,71 @@ export default function Workspace({
   const [groups, load] = useState<Group[]>([]);
   const [name, rename] = useState("");
   const [chosen, choose] = useState("");
+  const selections = options
+    .filter((r) => ids.includes(r.id))
+    .map(({ id, sha }) => ({ id, sha }));
+  const scope = { workspace_id: chosen, selections };
+  useEffect(() => {
+    let live = true;
+    setThreads([]);
+    if (chosen && selections.length)
+      api("threads", scope)
+        .then((data) => {
+          if (live && Array.isArray(data)) setThreads(data);
+        })
+        .catch((e) => {
+          if (live) warn(String(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [chosen]);
+  async function manage(op: string, id: string, before = 0) {
+    const current = threads.find((t) => t.id === id);
+    if (!current) {
+      reset();
+      return;
+    }
+    const name =
+      op === "rename_thread" ? prompt("Conversation name", current.title) : "";
+    if (
+      name === null ||
+      (op === "remove_thread" &&
+        !confirm("Delete this conversation and all its turns?"))
+    )
+      return;
+    pending(true);
+    warn("");
+    try {
+      const data = (await api(op, {
+        ...scope,
+        thread_id: id,
+        revision: current.revision,
+        before,
+        name,
+      })) as Thread & { turns: Turn[] };
+      if (!data) return;
+      if (op === "thread") {
+        if (before) {
+          if (data.revision !== current.revision)
+            throw Error("Conversation changed. Reopen it.");
+          remember([...data.turns, ...turns]);
+        } else {
+          reset();
+          openThread({ id, title: data.title, revision: data.revision });
+          remember(data.turns);
+          set(data.turns.at(-1)?.result || null);
+        }
+      } else if (op === "remove_thread") reset();
+      const items = await api("threads", scope);
+      if (Array.isArray(items)) setThreads(items);
+    } catch (e) {
+      reset();
+      warn(String(e));
+    } finally {
+      pending(false);
+    }
+  }
   useEffect(() => {
     let live = true;
     api("workspaces")
@@ -95,6 +160,7 @@ export default function Workspace({
             },
       )) as { id?: string } | null;
       if (!response) return;
+      reset();
       const items = await api("workspaces");
       if (Array.isArray(items)) load(items);
       choose(response.id || "");
@@ -190,6 +256,48 @@ export default function Workspace({
           </label>
         ))}
       </div>
+      {chosen && (
+        <div className="bar">
+          <select
+            aria-label="Saved conversations"
+            disabled={busy}
+            value={thread?.id || ""}
+            onChange={(e) => manage("thread", e.target.value)}
+          >
+            <option value="">New saved conversation</option>
+            {threads.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title} ({t.revision})
+              </option>
+            ))}
+          </select>
+          {thread && (
+            <>
+              <button
+                disabled={busy}
+                onClick={() => manage("rename_thread", thread.id)}
+              >
+                Rename conversation
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => manage("remove_thread", thread.id)}
+              >
+                Delete conversation
+              </button>
+              {turns[0]?.position > 1 && (
+                <button
+                  disabled={busy}
+                  onClick={() => manage("thread", thread.id, turns[0].position)}
+                >
+                  Load earlier turns
+                </button>
+              )}
+            </>
+          )}
+          <small>Saved until a member is deleted or re-indexed.</small>
+        </div>
+      )}
       {turns.length > 0 && (
         <div>
           <div className="bar">
@@ -240,19 +348,40 @@ export default function Workspace({
           warn("");
           pending(true);
           try {
-            const answer = await ask(
+            const answer = (await api("workspace", {
+              ...scope,
               q,
-              options.filter((r) => ids.includes(r.id)),
-              turns.at(-1)?.result.context || "",
               explain,
-            );
+              context: chosen ? "" : turns.at(-1)?.result.context || "",
+              thread_id: thread?.id || "",
+              revision: thread?.revision || 0,
+            })) as Result | null;
             if (answer) {
+              if (answer.thread_id && answer.revision) {
+                const next = {
+                  id: answer.thread_id,
+                  revision: answer.revision,
+                  title:
+                    threads.find((t) => t.id === answer.thread_id)?.title ||
+                    q.slice(0, 100),
+                };
+                openThread(next);
+                setThreads((old) => [
+                  next,
+                  ...old.filter((t) => t.id !== next.id),
+                ]);
+              }
               set(answer);
-              remember([...turns, { q, result: answer }].slice(-8));
+              remember(
+                [
+                  ...turns,
+                  { q, result: answer, position: answer.revision || 1 },
+                ].slice(-8),
+              );
               setQ("");
             }
           } catch (e) {
-            remember([]);
+            reset();
             warn(String(e));
           } finally {
             pending(false);

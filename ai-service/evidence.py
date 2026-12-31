@@ -8,6 +8,46 @@ from indexer import source, digest
 REJECT = "Could not validate model references. Inspect the source excerpts below."
 
 
+def caller_answer(index, question, hits, offset=0):
+    """Summarize only edges whose two endpoints are present in the evidence."""
+    match = re.fullmatch(
+        r"(?i:who calls|what calls|find callers of|show callers of|callers of)\s+\x60?([A-Za-z_]\w*)\x60?\??",
+        question.strip(),
+    )
+    if not match:
+        return None
+    name = match[1]
+    declarations = [
+        c["id"]
+        for file in index["files"].values()
+        for c in file["chunks"]
+        if c["symbol"] == name
+    ]
+    if len(declarations) > 1:
+        return (
+            "Multiple declarations match this symbol. Specify the file to disambiguate."
+        )
+    if not declarations:
+        return "No exact declaration found in this snapshot."
+    target = declarations[0]
+    references = {h["id"]: i for i, h in enumerate(hits, offset + 1)}
+    if target not in references:
+        return "Insufficient verified caller evidence."
+    incoming = {src for src, dst in index["edges"] if dst == target}
+    callers = [
+        f"{h['symbol']} [{references[h['id']]}]"
+        for h in hits
+        if h["id"] in incoming and re.fullmatch(r"[A-Za-z_]\w*", h["symbol"])
+    ]
+    if not callers:
+        return f"No caller of {name} [{references[target]}] was verified in the retrieved excerpts."
+    return (
+        f"Possible callers of {name} [{references[target]}] include "
+        + ", ".join(callers)
+        + "."
+    )
+
+
 def direct_answer(question, hits):
     """Report a literal Python calculation only for unambiguous single-return bodies."""
     if not re.search(

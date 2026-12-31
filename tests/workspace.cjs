@@ -13,6 +13,9 @@ const assert = require("node:assert/strict");
       page.getByRole("button", { name, exact: true }).first().click();
     await page.goto("http://127.0.0.1:3001");
     await click("Open local workspace");
+    await click("Profile");
+    await page.getByLabel("Display name").waitFor();
+    await click("Profile");
     await page
       .locator(".row")
       .filter({ hasText: "storefront-" + tag })
@@ -37,6 +40,41 @@ const assert = require("node:assert/strict");
       .getByLabel("Saved workspaces")
       .selectOption({ label: "Shop " + tag + " (2)" });
     assert.equal(await scope.locator("input:checked").count(), 2);
+    const input = scope.getByLabel("Search all indexed repositories");
+    await input.fill("Which services use /orders?");
+    await click("Search workspace");
+    await scope.getByText("Source-backed answer").waitFor();
+    page.once("dialog", (dialog) => dialog.accept("Saved routes"));
+    await click("Rename conversation");
+    await scope
+      .locator("option")
+      .filter({ hasText: "Saved routes (1)" })
+      .waitFor({ state: "attached" });
+    await page.reload();
+    await page
+      .locator(".row")
+      .filter({ hasText: "storefront-" + tag })
+      .click();
+    await click("Compare");
+    await scope
+      .getByLabel("Saved workspaces")
+      .selectOption({ label: "Shop " + tag + " (2)" });
+    await scope
+      .getByLabel("Saved conversations")
+      .selectOption({ label: "Saved routes (1)" });
+    await scope.getByText("Source-backed answer").waitFor();
+    await input.fill("Who calls it?");
+    await click("Search workspace");
+    await scope.getByText("Interpreted as “Who calls GET /orders?”").waitFor();
+    await page.screenshot({ path: "docs/persistent-workspace.png" });
+    page.once("dialog", (dialog) => dialog.accept());
+    await click("Delete conversation");
+    await scope
+      .getByText("Workspace conversation")
+      .waitFor({ state: "hidden" });
+    console.log(
+      "Profile, saved conversation, reload, follow-up and deletion passed",
+    );
     page.once("dialog", (dialog) => dialog.accept());
     await click("Remove workspace");
     await scope
@@ -60,8 +98,10 @@ const assert = require("node:assert/strict");
     const explanation = scope.getByLabel(/Generate explanation/);
     await explanation.check();
     await click("Search workspace");
-    await scope.getByText("Interpreted as “Who calls GET /orders?”").waitFor({timeout:80000});
-    const claim=scope.getByText(/shop\.ts invokes the fetch API/);
+    await scope
+      .getByText("Interpreted as “Who calls GET /orders?”")
+      .waitFor({ timeout: 80000 });
+    const claim = scope.getByText(/shop\.ts invokes the fetch API/);
     await claim.waitFor();
     await claim.scrollIntoViewIfNeeded();
     await scope.getByText("Workspace conversation").waitFor();

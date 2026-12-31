@@ -95,6 +95,10 @@ export default function Page() {
   const [topics, setTopics] = useState<string[]>([]);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
+  const [profile, showProfile] = useState<{
+    owner: string;
+    displayName: string;
+  }>();
   const [pending, setPending] = useState<{
     question: string;
     status: string;
@@ -375,6 +379,20 @@ export default function Page() {
         </button>
         {auth === "ok" && (
           <button
+            disabled={busy}
+            onClick={() =>
+              run(async () =>
+                showProfile(
+                  profile ? undefined : await api("list", {}, "profile"),
+                ),
+              )
+            }
+          >
+            Profile
+          </button>
+        )}
+        {auth === "ok" && (
+          <button
             title="Sign out"
             onClick={() =>
               run(async () => {
@@ -387,6 +405,49 @@ export default function Page() {
           </button>
         )}
       </header>
+      {profile && auth === "ok" && (
+        <form
+          className="bar box"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await api(
+                "list",
+                { displayName: profile.displayName },
+                "update-profile",
+              );
+              showProfile(undefined);
+            });
+          }}
+        >
+          <strong>{profile.owner}</strong>
+          <input
+            aria-label="Display name"
+            value={profile.displayName}
+            required
+            maxLength={80}
+            onChange={(e) =>
+              showProfile({ ...profile, displayName: e.target.value })
+            }
+          />
+          <button disabled={busy || !profile.displayName.trim()}>
+            Save profile
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (confirm("Sign out all sessions for this account?"))
+                run(async () => {
+                  await api("list", {}, "logout-all");
+                  location.reload();
+                });
+            }}
+          >
+            Sign out everywhere
+          </button>
+        </form>
+      )}
       {error && (
         <aside role="alert">
           {error}
@@ -1032,17 +1093,6 @@ export default function Page() {
                       key={id + repos.map((r) => r.id + r.sha).join()}
                       repos={repos}
                       active={id}
-                      ask={(q, selected, context, explain) =>
-                        api("workspace", {
-                          q,
-                          context,
-                          explain,
-                          selections: selected.map(({ id, sha }) => ({
-                            id,
-                            sha,
-                          })),
-                        })
-                      }
                     />{" "}
                     {repos
                       .filter((r) => r.sha && r.id !== id)

@@ -12,6 +12,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.*;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.filter.OncePerRequestFilter;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
 import org.springframework.http.*;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
@@ -23,7 +33,9 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 public class Application {
     private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(4)).build();
-    private final boolean local = "development".equals(System.getenv("APP_ENV"));
+    private boolean local;
+    @Autowired Accounts accounts;
+    @Value("${FRONTEND_URL:}") String origin;
     private final String key = System.getenv("SERVICE_KEY");
     private final String service = System.getenv().getOrDefault("AI_SERVICE_URL","http://127.0.0.1:8000");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -74,11 +86,65 @@ public class Application {
     }
 
     @Bean
-    SecurityFilterChain security(HttpSecurity http) throws Exception {
+    SecurityFilterChain security(HttpSecurity http, org.springframework.core.env.Environment environment,
+                                 ObjectProvider<OAuth2AuthorizedClientService> clients) throws Exception {
+        local="development".equals(environment.getProperty("APP_ENV"))
+            && Arrays.equals(environment.getActiveProfiles(), new String[]{"development"});
         http.authorizeHttpRequests(a -> a.requestMatchers("/api", "/hooks/github", "/actuator/health", "/oauth2/**", "/login/**").permitAll().anyRequest().denyAll())
             .csrf(c -> c.ignoringRequestMatchers("/api", "/hooks/github"));
-        if (!local) http.oauth2Login(o -> o.defaultSuccessUrl(System.getenv("FRONTEND_URL"), true));
+        if (!local) {
+            if(!validOrigin(origin)) throw new IllegalStateException("FRONTEND_URL must be an HTTPS origin");
+            http.addFilterBefore(new LoginGuard(origin),OAuth2AuthorizationRequestRedirectFilter.class);
+            http.sessionManagement(s -> s.sessionFixation(f -> f.changeSessionId()));
+            http.oauth2Login(o -> o.successHandler((request,response,authentication) -> {
+                var token=(OAuth2AuthenticationToken)authentication;
+                var owner=Accounts.githubOwner(token);
+                try {
+                    // OAuth authenticates identity only. Repository credentials are separate.
+                    clients.getObject().removeAuthorizedClient(token.getAuthorizedClientRegistrationId(),token.getName());
+                    if(owner==null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                    long epoch=accounts.login(owner,token.getPrincipal().getAttribute("login"));
+                    request.getSession().setAttribute("epoch",epoch);
+                    response.sendRedirect(origin);
+                } catch(RuntimeException failure) {
+                    SecurityContextHolder.clearContext();
+                    request.getSession().invalidate();
+                    response.sendError(403);
+                }
+            }));
+        }
         return http.build();
+    }
+
+    static boolean validOrigin(String value) {
+        try {
+            URI uri=URI.create(value);
+            return "https".equals(uri.getScheme()) && uri.getHost()!=null && uri.getUserInfo()==null
+                && uri.getRawPath().isEmpty() && uri.getRawQuery()==null && uri.getRawFragment()==null;
+        } catch(IllegalArgumentException invalid){return false;}
+    }
+
+    static class LoginGuard extends OncePerRequestFilter {
+        private final String origin;
+        private long minute;
+        private int attempts;
+        LoginGuard(String origin){this.origin=origin;}
+        private synchronized boolean allowed(){
+            long now=System.currentTimeMillis()/60000;
+            if(minute!=now){minute=now;attempts=0;}
+            return ++attempts<=120;
+        }
+        protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)
+            throws IOException,ServletException {
+            String path=request.getRequestURI();
+            if(path.equals("/api") && request.getHeader("Origin")!=null && !origin.equals(request.getHeader("Origin"))){
+                response.sendError(403);return;
+            }
+            if(path.equals("/oauth2/authorization/github") && !allowed()){
+                response.setHeader("Retry-After","60");response.sendError(429);return;
+            }
+            chain.doFilter(request,response);
+        }
     }
 
     @PostMapping(value="/hooks/github", consumes="application/json")
@@ -113,8 +179,16 @@ public class Application {
             session.invalidate();
             return null;
         }
-        if (local && "login".equals(mode)) session.setAttribute("owner","development");
-        return local ? (String) session.getAttribute("owner") : auth == null ? null : "gh-"+auth.getName();
+        if (local && "login".equals(mode)) {
+            session.setAttribute("epoch",accounts.login("development","Local developer"));
+            session.setAttribute("owner","development");
+        }
+        String owner=local?(String)session.getAttribute("owner"):Accounts.githubOwner(auth);
+        if(owner!=null && !accounts.active(owner,session.getAttribute("epoch"))){
+            session.invalidate();
+            return null;
+        }
+        return owner;
     }
 
     @PostMapping(value="/api", params="mode=stream", consumes="application/json", headers="X-RepoMind=1")
@@ -156,6 +230,20 @@ public class Application {
         String owner = authorize(body,session,auth,mode);
         if ("logout".equals(mode)) return ResponseEntity.ok("{}");
         if (owner == null) return ResponseEntity.status(401).body(local ? "\"local\"" : "\"github\"");
+        if(Set.of("profile","update-profile","logout-all").contains(mode)){
+            String name=null;
+            if("update-profile".equals(mode)){
+                com.fasterxml.jackson.databind.JsonNode data;
+                try { data=JSON.readTree(body); }
+                catch(IOException malformed){throw new ResponseStatusException(HttpStatus.BAD_REQUEST);}
+                if(data==null || !data.path("displayName").isTextual())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+                name=data.get("displayName").asText();
+            }
+            boolean revoke="logout-all".equals(mode);
+            var profile=accounts.profile(owner,name,revoke);
+            if(revoke)session.invalidate();
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(JSON.writeValueAsString(profile));
+        }
         try(var trace=new Trace("/action")){
             var response = client.send(trace.request(owner,body),HttpResponse.BodyHandlers.ofString());
             return ResponseEntity.status(response.statusCode()).contentType(MediaType.APPLICATION_JSON)

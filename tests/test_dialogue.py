@@ -8,6 +8,23 @@ from fastapi import HTTPException
 
 
 class Dialogue(unittest.TestCase):
+    def test_caller_citations(self):
+        from evidence import caller_answer
+
+        idx = index(
+            {
+                "a.py": "def price(): return 1",
+                "b.py": "from a import price as cost\ndef checkout(): return cost()",
+            }
+        )
+        hits = [c for f in idx["files"].values() for c in f["chunks"] if c["symbol"]]
+        self.assertEqual(
+            caller_answer(idx, "Who calls price?", hits, 4),
+            "Possible callers of price [5] include checkout [6].",
+        )
+        self.assertNotIn("checkout", caller_answer(idx, "Who calls price?", hits[:1]))
+        self.assertIsNone(caller_answer(idx, "Who calls price conditionally?", hits))
+
     def test_no_invented_storage_or_fetch(self):
         hits = [
             dict(

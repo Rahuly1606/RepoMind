@@ -132,6 +132,92 @@ class Graph(unittest.TestCase):
 
 
 class Scope(unittest.TestCase):
+    def saved(self, op, owner="alex", **body):
+        return self.client.post(
+            "/action",
+            headers={"x-owner": owner, "x-key": main.KEY},
+            json=dict(op=op, **({"selections": self.refs} | body)),
+        )
+
+    def test_persisted_turns_and_revision_conflict(self):
+        wid = self.saved("save_workspace", name="Billing").json()["id"]
+        first = self.saved(
+            "workspace", workspace_id=wid, q="What does cost return?"
+        ).json()
+        thread = dict(workspace_id=wid, thread_id=first["thread_id"])
+        self.assertEqual(
+            self.saved("threads", owner="other", workspace_id=wid).status_code, 404
+        )
+        self.assertEqual(
+            self.saved("thread", selections=self.refs[:1], **thread).status_code, 409
+        )
+        main.init()
+        page = self.saved("thread", **thread).json()
+        self.assertNotIn("context", page["turns"][0]["result"])
+        self.assertEqual(page["turns"][0]["result"]["answers"], first["answers"])
+        for rev in range(1, 10):
+            reply = self.saved(
+                "workspace", q="What does it return?", revision=rev, **thread
+            ).json()
+            self.assertEqual(reply["resolved"], "What does cost return?")
+        self.assertEqual(
+            self.saved("workspace", q="retry", revision=1, **thread).status_code, 409
+        )
+        recent = self.saved("thread", **thread).json()["turns"]
+        self.assertEqual([t["position"] for t in recent], list(range(3, 11)))
+        self.assertEqual(
+            len(self.saved("thread", before=3, **thread).json()["turns"]), 2
+        )
+        self.assertEqual(
+            self.saved("rename_thread", name="Tax", revision=10, **thread).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.saved("threads", workspace_id=wid).json()[0]["title"], "Tax"
+        )
+        self.assertEqual(
+            self.saved("remove_thread", revision=9, **thread).status_code, 409
+        )
+        self.assertEqual(
+            self.saved("remove_thread", revision=10, **thread).status_code, 200
+        )
+        with closing(main.connect()) as db:
+            self.assertEqual(
+                db.execute("select count(*) from workspace_turn").fetchone()[0], 0
+            )
+
+    def test_history_revocation_and_delete(self):
+        wid = self.saved("save_workspace", name="Billing").json()["id"]
+        first = self.saved(
+            "workspace", workspace_id=wid, q="What does cost return?"
+        ).json()
+        with patch("conversations.recent", return_value=[]):
+            conflict = self.saved(
+                "workspace",
+                workspace_id=wid,
+                thread_id=first["thread_id"],
+                revision=1,
+                q="What does it return?",
+            )
+            self.assertEqual(conflict.status_code, 409)
+        with closing(main.connect()) as db, db:
+            db.execute(
+                "update repo set remote='example/shop',snapshot=json_set(snapshot,'$.requires_token',1) where id=?",
+                (self.refs[0]["id"],),
+            )
+        with patch.object(main, "authorized_token", return_value=""):
+            self.assertEqual(
+                self.saved(
+                    "thread", workspace_id=wid, thread_id=first["thread_id"]
+                ).status_code,
+                403,
+            )
+        self.saved("delete", id=self.refs[0]["id"])
+        with closing(main.connect()) as db:
+            self.assertEqual(
+                db.execute("select count(*) from workspace_turn").fetchone()[0], 0
+            )
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
